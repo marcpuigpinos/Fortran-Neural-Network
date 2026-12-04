@@ -1,7 +1,7 @@
 > **AI Assisted**
-> Status: ongoing
+> Status: finished
 > Branch: feature/network-container
-> Merge commit: —
+> Merge commit: 7a478b8c5ccc5fa3367b9501961974a0fe248189
 
 # Network Container
 
@@ -62,3 +62,4 @@ network), and that the entry point exposes the new API.
 
 ## Progress
 - 2026-12-04: v0.5.0 committed on feature/network-container (0dc32ee) — Delivered the Network container (mNetwork: owning deep-copy layer stack via private NetworkLayer wrapper, network_init/forward/parameter_count with fail-fast shape validation, input_size binding added to AbstractLayer, entry-point re-export). Full test suite 24/24 PASS.
+- 2026-12-05: merged into main (7a478b8c5ccc5fa3367b9501961974a0fe248189); branch deleted.

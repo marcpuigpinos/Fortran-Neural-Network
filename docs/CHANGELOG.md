@@ -7,6 +7,117 @@ Changelog](https://keepachangelog.com/) format, following [semantic
 versioning](https://semver.org/). The current release is also recorded in the
 `VERSION` file at the repository root. Entries are listed newest first.
 
+## [0.5.0] - 2026-12-04
+
+The **Network Container**: the first public `Network` type, an ordered stack of
+polymorphic layers able to run a chained forward pass. This is the container the
+later features (backpropagation, losses, the training loop) build on, and it is
+the first internal abstraction to be re-exported through `mFortranNeuralNetwork`
+— a consumer can now build and evaluate a network by `USE`ing only the umbrella
+module. Backpropagation, gradient storage, loss functions and training remain
+out of scope (future features).
+
+### Added
+
+- **Network container `mNetwork`** (`src/mNetwork.f90`), the first public
+  network type and the container planned in
+  [`memory/API_DESIGN.md`](memory/API_DESIGN.md) (section 3) to land. It holds
+  an ordered stack of `AbstractLayer` objects and maps one input vector to one
+  output vector by feeding the result of layer *i* into layer *i+1*. It talks to
+  its layers only through the `forward`/`input_size`/`output_size`/
+  `parameter_count` bindings, never a concrete layer kind, so it stays generic
+  over layer types. Exports:
+
+  - `Network` — the ordered stack type. Its storage (a private `items(:)`
+    array) is encapsulated; the public surface is the `forward` and
+    `parameter_count` type-bound bindings plus the `network_init` constructor.
+    Internally the stack is held as an array of a **private `NetworkLayer`
+    wrapper**, each slot owning a scalar `class(AbstractLayer), allocatable`:
+    Fortran polymorphic arrays are homogeneous (one dynamic type for every
+    element) and gfortran additionally rejects `allocate` of a `class(...)`
+    array whose base is abstract, so the wrapper is what lets a single network
+    hold layers of *different* `AbstractLayer` extensions while still compiling
+    cleanly under `-std=f2008`. The wrapper is private and free to change.
+  - `network_init(net, layers)` — the public module subroutine that builds
+    `net` as an **owning deep copy** of the ordered layer list (`layers(1)` is
+    pushed through first; the argument order is the data-flow order). Each
+    element is copied with `allocate(..., source =)` — a scalar polymorphic
+    allocation created with the DYNAMIC type of its source — so the network is
+    independent of the caller's objects (no aliasing, no dangling reference
+    when the caller's temporaries go out of scope). Like `dense_init` it is not
+    `pure` (it allocates), it releases any previous stack first, so repeated
+    init/resize on one variable is safe (including shrinking), and a
+    zero-length list yields an empty network. The topology is deliberately NOT
+    validated here — a mismatched stack is rejected by `forward`, so an
+    inconsistent network can still be inspected.
+  - `net%forward(x) result(y)` — the chained forward pass. It validates the
+    whole stack once before any arithmetic, then chains the layers; the result
+    is `allocatable` and its length equals the last layer's `output_size`.
+  - `net%parameter_count() result(n)` — the sum of `parameter_count` over every
+    layer, so the future driver can size flat gradient/optimizer buffers without
+    knowing the layer kinds. `pure`; an uninitialized (no storage) or empty
+    (zero-layer) network returns `0` rather than failing.
+
+- **Fail-fast shape validation** in `network_forward` (documented, deliberate).
+  Before any arithmetic the pass checks that the network holds layers, that the
+  incoming vector length equals layer 1's `input_size`, and that for every
+  consecutive pair layer *i*'s `output_size` equals layer *i+1*'s `input_size`.
+  Each failure writes a diagnostic naming the offending position to the error
+  unit (stderr) and terminates with `error stop 1`. This is an explicit,
+  documented exception to the "no I/O / no `error stop` inside the library" rule
+  and to the `ierr` status-code model of `memory/API_DESIGN.md` (section 6):
+  shape errors require an immediate, clear message, Fortran has no exceptions,
+  and letting `matmul` fail on a mismatched vector is neither fail-fast nor
+  portable (without `-fcheck=all` it is undefined behaviour). The checks are
+  planned to migrate to status codes when the training driver lands.
+
+- **Eight test programs** for `mNetwork` (all passing; the suite is now 24
+  tests, all green):
+
+  | Test | Covers |
+  |---|---|
+  | `test/testNetworkForward.f90` | `Network` construction and the chained forward on a hand-built 2→3→1 `DenseLayer` stack against a hand-computed constant, plus a single-layer 2→3 network proving the result length equals the LAST layer's `output_size`. |
+  | `test/testNetworkOwnership.f90` | `network_init` deep-copies: after `network_init`, mutating the caller's own layer objects leaves the network's forward result and `parameter_count` unchanged (no aliasing), with a sanity check that the caller's array really changed. |
+  | `test/testNetworkReinit.f90` | Repeated `network_init` on one variable is safe across 2→3→1 layers, a shrink (→1 layer) and a grow (→2 layers), asserting `parameter_count` and forward-result length after each call. |
+  | `test/testNetworkParamCount.f90` | `parameter_count` sums `n_out*n_in + n_out` across layers (2→3 then 3→1 → 9 + 4 = 13), and an empty (zero-layer) network yields 0. |
+  | `test/testNetworkUninitParamCount.f90` | A freshly declared (uninitialized, no storage) `Network` reports `parameter_count() == 0`. |
+  | `test/testNetworkInputMismatch.f90` | `forward` with a vector whose length ≠ layer 1's `input_size` aborts with `error stop 1`. |
+  | `test/testNetworkLayerMismatch.f90` | `forward` on a stack where layer 1's output width ≠ layer 2's input width aborts with `error stop 1`. |
+  | `test/testNetworkEmptyForward.f90` | `forward` on an empty (zero-layer) network aborts with `error stop 1`. |
+
+  The three fail-fast tests cannot run the abort in-process (the harness
+  requires every test to exit 0), so each re-invokes itself as a child process
+  with a `child` argument and asserts the child exited with code 1; a child that
+  unexpectedly does not abort stops with a distinct sentinel (9) so "aborted
+  correctly" is kept apart from "failed to abort".
+
+### Changed
+
+- **`mAbstractLayer` gained a fourth deferred binding `input_size`** (interface
+  `layer_input_size_interface`, `pure`, returning the input width `n_in`). The
+  up-front shape validation needs the *input* width of the consumer layer, which
+  the original `output_size`-only interface could not answer. It is deferred on
+  purpose so every new layer kind must state, at compile time, the width it
+  consumes. `DenseLayer` implements it as `dense_input_size` (returns `n_in`).
+- **`mFortranNeuralNetwork` now re-exports `Network` and `network_init`** (in
+  addition to `get_version`). This is the first time an internal abstraction
+  crosses the umbrella boundary; the layer hierarchy (`AbstractLayer`,
+  `DenseLayer`) stays internal — a consumer reaches a network through the
+  `Network` type only.
+- The `mNetwork`, `mAbstractLayer`, `mDenseLayer` and `mFortranNeuralNetwork`
+  module `@version` FORD tags were synced to `0.5.0` to track the `VERSION`
+  file.
+
+### Notes
+
+- The library version moves `0.4.1 → 0.5.0` (new functionality,
+  backward-compatible: `get_version()` and every existing binding are unchanged);
+  `get_version()` and the generated `mVersion` module derive `0.5.0` from
+  `VERSION` automatically (no source changes needed).
+- The feature brief quoted the two-layer parameter total as 16; the arithmetic
+  total for a 2→3 then 3→1 stack is `(3*2+3) + (1*3+1) = 13`, which is what the
+  test asserts.
+
 ## [0.4.1] - 2026-10-28
 
 Build-system migration: the **Fortran Package Manager (fpm)** is now the

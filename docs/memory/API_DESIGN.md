@@ -109,6 +109,21 @@ the `.f90` free-form extension required by `AGENTS.md`):
   ordered collection of layers, plus the type-bound `initialize`, `add_layer`,
   `train`, `predict`, `save`, `load`, and `last_error` procedures, and the
   forward/backward driver behind them.
+  - **Implemented 2026-12-04 (v0.5.0), partially:** the container landed as
+    `src/mNetwork.f90` (module `mNetwork`) rather than `src/network.f90`, and as
+    the **forward-only container slice** the human's feature brief scoped: the
+    public `Network` type, the `network_init(net, layers)` constructor (an
+    **owning deep copy** of an ordered layer list, replacing the planned
+    `add_layer`-style incremental builder), and the type-bound `forward` and
+    `parameter_count`. It is now **re-exported through
+    `mFortranNeuralNetwork`** (`Network`, `network_init`) — the first internal
+    abstraction to cross the umbrella boundary. `train`, `predict`, `save`,
+    `load`, `initialize(optimizer, ...)` and `last_error` remain **deferred** to
+    the later backpropagation/loss/training features (§11) and are not yet
+    present. To enable `forward` to reject a mismatched stack before any
+    arithmetic, `AbstractLayer` gained a fourth deferred binding `input_size`
+    (§3), implemented by `DenseLayer`. See `docs/CHANGELOG.md` (`[0.5.0]`) and
+    `docs/ARCHITECTURE.md` for the implemented surface.
 - **`src/layer.f90`** → module `mLayer`: the `Layer` type — weights
   `W(n_out, n_in)`, biases `b(n_out)`, and an activation.
 - **`src/activations.f90`** → module `mActivations`: an abstract `Activation`
@@ -322,6 +337,20 @@ convention as §4.2 (e.g. `ERR_NONE = 0`, `ERR_NO_LAYERS`, `ERR_NO_OUTPUT_LAYER`
 Python interpreter — so status codes are the signalling mechanism. But the old
 caller-buffer (`buffer(*)` / `buffer_len`) idiom is **gone**: Fortran returns
 allocatable strings directly.
+
+- **Documented exception (v0.5.0, `mNetwork`):** the Network Container's
+  shape-validation path in `network_forward` terminates the program with
+  `error stop 1` (message on the error unit / stderr) for an empty,
+  uninitialized, input-width-mismatched or layer-to-layer-mismatched stack.
+  This is a deliberate, source-documented deviation from the rule above, taken
+  because the 0.5.0 feature required an immediate, clear message, Fortran has
+  no exceptions to catch, and a mismatched stack has no sane value to return;
+  the `ierr`/`last_error` status-code machinery is still absent because no
+  fallible `Network` driver procedure (`train`/`predict`/...) has landed yet.
+  The project's intent (recorded in `mNetwork`'s module comment and
+  `docs/CHANGELOG.md` `[0.5.0]`) is to migrate these checks to the status-code
+  model when the training driver arrives, at which point the exception is
+  removed.
 
 Retained / dropped error conditions from the old required list:
 

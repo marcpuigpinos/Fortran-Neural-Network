@@ -4,9 +4,17 @@ module mAbstractLayer
     !!
     !! This internal module defines the layer abstraction prescribed by
     !! `docs/memory/API_DESIGN.md` (section 3): an abstract `AbstractLayer`
-    !! base with deferred `forward`, `output_size`, and `parameter_count`
-    !! bindings. Concrete layer types (starting with `DenseLayer` in
-    !! `mDenseLayer`) extend this base and supply the implementations.
+    !! base with deferred `forward`, `input_size`, `output_size`, and
+    !! `parameter_count` bindings. Concrete layer types (starting with
+    !! `DenseLayer` in `mDenseLayer`) extend this base and supply the
+    !! implementations.
+    !!
+    !! `input_size` was added when the `Network` container (`mNetwork`)
+    !! landed: verifying that layer *i* can feed layer *i+1* needs the input
+    !! width of the consumer, which `output_size` alone cannot answer. Without
+    !! it, a mismatch could only surface by letting a concrete `forward` fail
+    !! — not fail-fast. The binding is deferred on purpose so every new layer
+    !! kind must state, at compile time, the width it consumes.
     !!
     !! The forward-only design is intentional for v1: backward/gradient
     !! methods are deliberately excluded here because the network driver
@@ -25,7 +33,7 @@ module mAbstractLayer
     !! logic of its own.
     !!
     !! @author Fortran-Neural-Network project
-    !! @version 0.4.0
+    !! @version 0.5.0
     !! @license MIT
 
     use, intrinsic :: iso_fortran_env, only: real64
@@ -38,15 +46,16 @@ module mAbstractLayer
 
     !! Abstract base for all neural network layer kinds.
     !!
-    !! A concrete extension supplies three deferred bindings: `forward`
+    !! A concrete extension supplies four deferred bindings: `forward`
     !! (pure evaluation of the layer's output for a single input vector),
-    !! `output_size` (the output dimension this layer produces), and
-    !! `parameter_count` (total trainable scalars: weights plus biases).
-    !! The base holds no state; all shape and parameter data live in the
-    !! concrete extensions.
+    !! `input_size` (the input dimension this layer consumes), `output_size`
+    !! (the output dimension this layer produces), and `parameter_count`
+    !! (total trainable scalars: weights plus biases). The base holds no
+    !! state; all shape and parameter data live in the concrete extensions.
     type, abstract :: AbstractLayer
     contains
         procedure(layer_forward_interface), deferred :: forward              !! Evaluate the layer
+        procedure(layer_input_size_interface), deferred :: input_size    !! Query input dimension
         procedure(layer_output_size_interface), deferred :: output_size  !! Query output dimension
         procedure(layer_param_count_interface), deferred :: parameter_count  !! Count parameters
     end type AbstractLayer
@@ -70,6 +79,24 @@ module mAbstractLayer
             real(real64), intent(in) :: x(:)  !! Input vector (length = layer input dim)
             real(real64), allocatable :: y(:)         !! Output vector of length output_size(self)
         end function layer_forward_interface
+    end interface
+
+    !! Contract for querying the input dimension (see `AbstractLayer%input_size`).
+    !!
+    !! Declared after `AbstractLayer` for the same forward-reference reason
+    !! as `layer_forward_interface`. `mNetwork` needs this value to reject,
+    !! before any arithmetic, a stack whose consecutive widths disagree (and
+    !! an input vector whose length disagrees with layer 1): the failure then
+    !! names the offending pair instead of surfacing as a `matmul` shape error
+    !! or, without `-fcheck=all`, silent out-of-bounds reads.
+    abstract interface
+        pure function layer_input_size_interface(self) result(n)
+            !! Return the number of inputs this layer requires.
+            import :: AbstractLayer
+            implicit none
+            class(AbstractLayer), intent(in) :: self  !! The layer to query
+            integer :: n                              !! Input dimension (n_in), positive
+        end function layer_input_size_interface
     end interface
 
     !! Contract for querying the output dimension (see `AbstractLayer%output_size`).

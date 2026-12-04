@@ -31,7 +31,7 @@ module mDenseLayer
     !! in one place.
     !!
     !! @author Fortran-Neural-Network project
-    !! @version 0.4.0
+    !! @version 0.5.0
     !! @license MIT
 
     use, intrinsic :: iso_fortran_env, only: real64
@@ -47,9 +47,9 @@ module mDenseLayer
 
     !! A dense (fully-connected) layer: y = W*x + b (no activation applied).
     !!
-    !! Extends `AbstractLayer`, implementing its three deferred bindings
-    !! (`forward`, `output_size`, `parameter_count`). The layer itself
-    !! applies no activation function: activation is applied by whatever
+    !! Extends `AbstractLayer`, implementing its four deferred bindings
+    !! (`forward`, `input_size`, `output_size`, `parameter_count`). The layer
+    !! itself applies no activation function: activation is applied by whatever
     !! composes layers (the future network driver pairs each layer with an
     !! `Activation` from `mActivations`), keeping this type a pure affine
     !! transform.
@@ -60,6 +60,7 @@ module mDenseLayer
         integer :: n_out = 0                        !! Output dimension (0 until dense_init)
     contains
         procedure :: forward => dense_forward                !! Affine forward pass
+        procedure :: input_size => dense_input_size          !! Query input dimension
         procedure :: output_size => dense_output_size        !! Query output dimension
         procedure :: parameter_count => dense_parameter_count  !! Count trainable parameters
     end type DenseLayer
@@ -122,6 +123,19 @@ contains
 
         y = matmul(self%weights, x) + self%bias
     end function dense_forward
+
+    pure function dense_input_size(self) result(n)
+        !! Return this layer's input dimension (n_in).
+        !!
+        !! Answers `layer_input_size_interface`: `matmul(self%weights, x)`
+        !! requires `size(x) == n_in`, so this is the width a composing
+        !! `Network` matches against the previous layer's `output_size` when
+        !! it validates the stack.
+        class(DenseLayer), intent(in) :: self  !! This layer to query
+        integer :: n                           !! Input dimension (n_in); 0 before dense_init
+
+        n = self%n_in
+    end function dense_input_size
 
     pure function dense_output_size(self) result(n)
         !! Return this layer's output dimension (n_out).

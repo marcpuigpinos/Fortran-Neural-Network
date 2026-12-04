@@ -61,3 +61,4 @@ stack, dimension-mismatch failure, parameter counting (including the empty
 network), and that the entry point exposes the new API.
 
 ## Progress
+- 2026-12-04: v0.5.0 committed on feature/network-container (0dc32ee) — Delivered the Network container (mNetwork: owning deep-copy layer stack via private NetworkLayer wrapper, network_init/forward/parameter_count with fail-fast shape validation, input_size binding added to AbstractLayer, entry-point re-export). Full test suite 24/24 PASS.

@@ -5,11 +5,11 @@ module mNetwork
     !! This module provides the public `Network` type: an ordered stack of
     !! polymorphic `AbstractLayer` objects that maps one input vector to one
     !! output vector by feeding the result of layer *i* into layer *i+1*. It
-    !! is the container the later features (backpropagation, losses, training
-    !! loop) build on, so it stays deliberately generic: it only ever talks
-    !! to its layers through the `forward`, `input_size`, `output_size` and
-    !! `parameter_count` bindings of `AbstractLayer`, never through a
-    !! concrete layer type.
+    !! is the container the training loop builds on, so it stays deliberately
+    !! generic: it only ever talks to its layers through the `forward`,
+    !! `backward`, `input_size`, `output_size` and `parameter_count` bindings
+    !! of `AbstractLayer`, never through a concrete layer type, and to the
+    !! loss only through the `value`/`gradient` bindings of `Loss`.
     !!
     !! Ownership: `network_init` deep-copies the caller's layers, so a
     !! network is independent of the objects it was built from (no aliasing,
@@ -46,13 +46,29 @@ module mNetwork
     !! requires a clear, immediate message and Fortran has no exceptions.
     !! The checks migrate to status codes when the training driver lands.
     !!
+    !! Design note (backward driver): `network_backward` is the chain-rule
+    !! driver of the backpropagation feature
+    !! (`features/20261207_01_backprop-loss.md`). It runs the forward pass to
+    !! obtain the prediction, seeds the output gradient with
+    !! `loss_fn%gradient(y_pred, y_true)` and walks the stack in reverse
+    !! calling each layer's `backward` binding, filling one `LayerGradient`
+    !! per layer. (The loss dummy is named `loss_fn`, not `loss`, because a
+    !! dummy identical — ignoring case — to the imported derived type `Loss`
+    !! breaks gfortran's type resolution; likewise `mDenseLayer`'s activation
+    !! dummy is `act`.)
+    !! The network is never mutated — gradients are computed here and applied
+    !! by an optimizer in the training-loop feature — and the layers stay the
+    !! only ones that know how to differentiate themselves, so the driver
+    !! never names a concrete layer type.
+    !!
     !! @author Fortran-Neural-Network project
-    !! @version 0.5.0
+    !! @version 0.6.0
     !! @license MIT
 
     use, intrinsic :: iso_fortran_env, only: real64
 
     use mAbstractLayer, only: AbstractLayer
+    use mLosses, only: Loss
 
     implicit none
 
@@ -60,10 +76,12 @@ module mNetwork
 
     public :: Network
     public :: network_init
+    public :: LayerGradient
+    public :: network_backward
 
-    ! Capacity (characters) of the composed shape diagnostics: two layer
-    ! indices plus the surrounding text, so no magic length appears in the
-    ! internal writes that build the fail-fast messages.
+    ! Capacity (characters) of the composed shape diagnostics: layer indices,
+    ! vector lengths plus the surrounding text, so no magic length appears in
+    ! the internal writes that build the fail-fast messages.
     integer, parameter :: msg_len = 200
 
     !! Thin owning wrapper around one polymorphic layer (private helper type).
@@ -80,6 +98,39 @@ module mNetwork
     type :: NetworkLayer
         class(AbstractLayer), allocatable :: layer  !! Owned layer (any AbstractLayer extension)
     end type NetworkLayer
+
+    !! Per-layer forward cache: the single input vector a layer consumed.
+    !!
+    !! Backpropagation needs each layer's input `a_prev` to form the weight
+    !! gradient's outer product `dW = outer(delta, a_prev)`, but the backward
+    !! walk runs in the opposite direction to the forward pass that produced
+    !! those inputs. Recomputing the whole chain for every layer would be
+    !! quadratic, so `network_backward` stores the inputs it already computed
+    !! while walking forwards. Private: callers only ever see the
+    !! `LayerGradient` array that comes out of the driver.
+    type :: LayerCache
+        real(real64), allocatable :: input(:)  !! Input vector the layer consumed (a_prev)
+    end type LayerCache
+
+    !! Parameter gradients of one layer, as produced by `network_backward`.
+    !!
+    !! One entry per layer of the network, ordered input -> output, holding
+    !! the `dL/dW` and `dL/db` of that layer for a single example. The
+    !! components are private so the container cannot be reshaped from the
+    !! outside; read them through the `%weights` / `%bias` accessors. The
+    !! gradients are *computed*, not applied: the optimizer (`mOptimizers`)
+    !! consumes them in the training-loop feature.
+    type :: LayerGradient
+        private
+        real(real64), allocatable :: d_weights(:, :)  !! dL/dW (n_out x n_in)
+        real(real64), allocatable :: d_bias(:)        !! dL/db (n_out)
+    contains
+        ! Explicit `public` on each accessor: the `private` component-part
+        ! sets the type's default accessibility to private, which would
+        ! otherwise also hide these bindings.
+        procedure, public :: weights => layer_gradient_weights  !! Copy of dL/dW
+        procedure, public :: bias => layer_gradient_bias       !! Copy of dL/db
+    end type LayerGradient
 
     !! Ordered stack of layers: input vector enters layer 1, answer leaves the last.
     !!
@@ -208,6 +259,137 @@ contains
         end do
     end function network_parameter_count
 
+    subroutine network_backward(net, x, y_true, loss_fn, grads)
+        !! Differentiate `net` on one example, filling one gradient per layer.
+        !!
+        !! Runs the forward pass to obtain the prediction, seeds the output
+        !! gradient with `loss_fn%gradient(y_pred, y_true)` (the `dL/dy_pred`
+        !! of the loss) and then walks the stack in reverse, calling each
+        !! layer's `backward` binding and storing its `dL/dW` / `dL/db` in
+        !! `grads(i)`. The chain `delta_in` returned by layer *i* is the
+        !! `delta_out` handed to layer *i-1*, which is the whole of
+        !! backpropagation (`docs/NEURAL_NETWORK_THEORY.md` section 3.3).
+        !!
+        !! `grads` is ordered input -> output, i.e. `grads(1)` belongs to the
+        !! first layer, so the caller can pair entries with layers positionally
+        !! (the same order `network_init` takes). Each entry is allocated to
+        !! that layer's dimensions (`n_out x n_in` for the weights, `n_out`
+        !! for the bias) before the layer fills it.
+        !!
+        !! The network is NOT mutated: this routine computes gradients, it does
+        !! not apply them. Applying them is the optimizer's job
+        !! (`mOptimizers`) in the training-loop feature, which is exactly the
+        !! "forward/backward pure, optimizer mutates" split.
+        !!
+        !! Scope is a single example; batch aggregation (summing the per
+        !! example gradients of a mini-batch) belongs to the training loop.
+        !!
+        !! Not `pure`: it allocates, and its fail-fast paths compose a
+        !! diagnostic and abort (see `network_fail`). An uninitialized network
+        !! is rejected; an *empty* network (zero layers) is not — it has no
+        !! parameters to differentiate, so it yields a zero-length `grads`,
+        !! consistent with `network_parameter_count` returning 0 for it.
+        !!
+        !! The loss dummy is named `loss_fn`, not `loss`: a dummy argument
+        !! name identical (ignoring case) to an imported derived-type name
+        !! (`Loss` here) breaks gfortran's type resolution (see the module
+        !! comment); the argument position, type and intent are unchanged, so
+        !! positional callers are unaffected.
+        class(Network), intent(in) :: net       !! Network to differentiate
+        real(real64), intent(in) :: x(:)        !! One input example (length = layer 1 input_size)
+        real(real64), intent(in) :: y_true(:)   !! Target for that example
+        class(Loss), intent(in) :: loss_fn      !! Loss supplying the seed gradient dL/dy_pred
+        type(LayerGradient), allocatable, intent(out) :: grads(:)  !! Per layer, input -> output
+
+        integer :: n_layers                     ! Number of layers in the stack
+        integer :: i                            ! Index over the layer stack
+        real(real64), allocatable :: a(:)       ! Running activation: input of the next layer
+        real(real64), allocatable :: delta(:)   ! Upstream gradient dL/da, walked backwards
+        real(real64), allocatable :: delta_in(:)     ! dL/d(input) of the layer being processed
+        type(LayerCache), allocatable :: cache(:)    ! Per-layer input cache (a_prev)
+        character(len=msg_len) :: msg           ! Composed diagnostic for the fail-fast abort
+
+        if (.not. allocated(net%items)) &
+            call network_fail('network_backward called on an uninitialized '&
+                // 'network (no layer storage)')
+
+        n_layers = size(net%items)
+
+        if (n_layers == 0) then
+            ! No layers means no parameters: an empty gradient list, not an error.
+            allocate (grads(0))
+            return
+        end if
+
+        ! Validate the stack (and the input vector length) before any gradient
+        ! arithmetic, exactly as the forward pass does.
+        call network_check_shapes(net, size(x))
+
+        ! The target must match what the network actually outputs; a
+        ! wrong-length target would otherwise surface deep inside the loss.
+        if (size(y_true) /= net%items(n_layers)%layer%output_size()) then
+            write (msg, '(A,I0,A,I0,A)') &
+                'the target vector has ', size(y_true), ' entries, but the network outputs ', &
+                net%items(n_layers)%layer%output_size(), ' values.'
+            call network_fail(msg)
+        end if
+
+        allocate (cache(n_layers))
+        allocate (grads(n_layers))
+
+        ! Forward pass, caching each layer's input (the `a_prev` its weight
+        ! gradient needs) and sizing that layer's gradient components from the
+        ! dimensions the layer declares.
+        a = x
+        do i = 1, n_layers
+            cache(i)%input = a
+            allocate (grads(i)%d_weights(net%items(i)%layer%output_size(), &
+                                         net%items(i)%layer%input_size()))
+            allocate (grads(i)%d_bias(net%items(i)%layer%output_size()))
+            a = net%items(i)%layer%forward(a)
+        end do
+
+        ! Seed the backward walk with the loss gradient at the output layer;
+        ! `delta` then carries dL/da of the layer currently being processed.
+        delta = loss_fn%gradient(a, y_true)
+
+        do i = n_layers, 1, -1
+            ! delta_in is a single scratch buffer reused across layers: the
+            ! deallocate keeps the re-allocation legal under -fcheck=all,
+            ! where allocating an already-allocated allocatable aborts.
+            if (allocated(delta_in)) deallocate(delta_in)
+            allocate (delta_in(net%items(i)%layer%input_size()))
+            call net%items(i)%layer%backward(cache(i)%input, delta, &
+                grads(i)%d_weights, grads(i)%d_bias, delta_in)
+            if (i > 1) delta = delta_in
+        end do
+    end subroutine network_backward
+
+    pure function layer_gradient_weights(self) result(w)
+        !! Return a copy of this layer's weight gradient dL/dW.
+        !!
+        !! The components of `LayerGradient` are private, so the gradients are
+        !! read through accessors. The copy keeps the container's storage
+        !! private while still letting the training loop (or a test) hand the
+        !! matrix to an optimizer; pure, since it only reads and allocates its
+        !! result.
+        class(LayerGradient), intent(in) :: self  !! The gradient container to read
+        real(real64), allocatable :: w(:, :)      !! Copy of dL/dW (n_out x n_in)
+
+        w = self%d_weights
+    end function layer_gradient_weights
+
+    pure function layer_gradient_bias(self) result(b)
+        !! Return a copy of this layer's bias gradient dL/db.
+        !!
+        !! Same rationale as `layer_gradient_weights`: private components read
+        !! through a pure copying accessor.
+        class(LayerGradient), intent(in) :: self  !! The gradient container to read
+        real(real64), allocatable :: b(:)         !! Copy of dL/db (n_out)
+
+        b = self%d_bias
+    end function layer_gradient_bias
+
     subroutine network_check_shapes(self, input_size)
         !! Fail fast unless `self` can map a vector of `input_size` entries.
         !!
@@ -216,7 +398,9 @@ contains
         !! `input_size`; and each consecutive pair must agree, i.e.
         !! `output_size` of layer *i-1* equals `input_size` of layer *i*.
         !! Each failing case composes a message naming the offending
-        !! position and hands it to `network_fail`.
+        !! position and hands it to `network_fail`. Messages are worded
+        !! context-neutrally ("network called on ...") because both
+        !! `network_forward` and `network_backward` reach this routine.
         !!
         !! Not `pure` for the same reason as `network_forward`: it aborts.
         !! Checking the declared widths (not the runtime vector contents) is
@@ -228,12 +412,12 @@ contains
         character(len=msg_len) :: msg  ! Composed diagnostic for the fail-fast abort
 
         if (.not. allocated(self%items)) then
-            call network_fail('forward called on an uninitialized network (no layer storage)')
+            call network_fail('network called on an uninitialized network (no layer storage)')
             return
         end if
 
         if (size(self%items) == 0) then
-            call network_fail('forward called on an empty network (zero layers)')
+            call network_fail('network called on an empty network (zero layers)')
             return
         end if
 

@@ -103,5 +103,10 @@ clean:
 	fpm clean --skip || true
 	rm -rf $(BUILD)
 	rm -f $(VERSION_MODULE)
+	# Remove stray compiler artifacts left at the repo root by out-of-band
+	# manual gfortran runs. They are git-ignored, but a stale .mod file in
+	# the working directory shadows freshly generated modules (gfortran
+	# searches the CWD first), so they must not survive a clean.
+	rm -f *.o *.mod *.smod *.smod95
 
 .PHONY: release debug test docs clean

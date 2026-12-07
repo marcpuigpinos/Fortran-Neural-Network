@@ -373,7 +373,8 @@ Tests are standalone programs under `test/` named
 `test<MainNameInPascalCase>.f90` (e.g. `testVersion.f90`), where the `program`
 statement uses the same name as the file. Each prints `PASS <name>` on success
 or aborts with `error stop 1` and a `FAIL <name> <reason>` message on failure,
-and is auto-discovered by fpm and run by `make test` (→ `fpm test`).
+and is auto-discovered by fpm and run from the repository root by `make test`
+(→ `scripts/run_tests.sh`, the suite runner that drives `fpm test`).
 
 | Test | Covers |
 |---|---|
@@ -430,7 +431,8 @@ Since `0.4.1` (see [`CHANGELOG.md`](CHANGELOG.md)) compilation is delegated to
 **fpm** (Fortran Package Manager). fpm owns module dependency ordering, the
 `build/` output tree, and running the discovered test programs; the root
 `Makefile` is a thin front-end that injects the version module and then calls
-`fpm build --profile release|debug` / `fpm test`.
+`fpm build --profile release|debug` for compilation, and `scripts/run_tests.sh`
+(→ `fpm test`) for the test suite.
 
 - The Fortran 2008 strictness flag `-std=f2008` is passed to every fpm
   invocation via `--flag`, since fpm 0.12 has no manifest key for selecting

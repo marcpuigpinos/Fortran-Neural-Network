@@ -7,6 +7,64 @@ Changelog](https://keepachangelog.com/) format, following [semantic
 versioning](https://semver.org/). The current release is also recorded in the
 `VERSION` file at the repository root. Entries are listed newest first.
 
+## [0.6.1] - 2026-12-07
+
+Developer tooling: a dedicated test-suite runner gives `make test` clean,
+readable output. Several tests verify the library's fail-fast error paths by
+re-invoking themselves as a child process that must `error stop 1`; under fpm's
+default test harness those **expected** `ERROR STOP` lines and gfortran
+backtraces leaked to the console and interleaved with the `PASS` lines, so a
+fully green run looked like a wall of errors. This is a patch release: the
+Fortran sources and the public API are untouched — `get_version()` and every
+library module behave exactly as before; only how the suite is driven and
+reported changed.
+
+### Added
+
+- **`scripts/run_tests.sh`** (new test-suite runner, the console front-end of
+  `make test`): it separates building from running so a green run reads as
+  green.
+  - **Build and discovery stay fpm-driven** — `fpm test --runner true` builds
+    and links every discovered test executable while the `true` runner
+    intercepts execution (no test runs during the build, so no fail-fast noise,
+    and a compilation error still aborts the run before any test executes);
+    `fpm test --list` then supplies the discovered names. Auto-discovery is
+    preserved: adding a new `test/test<Name>.f90` needs no edits to the script
+    or the `Makefile`. Extra arguments are forwarded verbatim to fpm (e.g.
+    `--flag "-std=f2008"`).
+  - **One line per test, plus a summary** — each test binary is run from the
+    repository root (some tests read files such as `./VERSION` relative to it)
+    with its stdout *and* stderr captured, and the console shows exactly one
+    `[i/N] PASS`/`FAIL <name>` line, followed by a final `RESULT:` line ("all
+    N tests passed", or "P/N tests passed, K failed" with the failed-test
+    list).
+  - **Diagnostics only on real failures** — a test's captured output (and its
+    exit status) is replayed only when that test genuinely fails; an expected
+    fail-fast child abort therefore stays silent. Colour is emitted only on a
+    terminal, so redirected and CI logs stay plain text.
+  - **No early abort** — every test runs even after an earlier one fails, and
+    the script exits non-zero when any test failed. A per-test wall-clock limit
+    (default 300 s, overridable via the `TEST_TIMEOUT` environment variable)
+    reports a hung test as a failure.
+
+### Changed
+
+- **The `Makefile` `test` target now runs `bash scripts/run_tests.sh --flag
+  "$(FFLAGS)"`** instead of invoking `fpm test` directly. All historical target
+  names are unchanged, auto-discovery of `test/test<Name>.f90` is preserved,
+  and the `-std=f2008` flags still reach fpm (forwarded through the script).
+- **`AGENTS.md`** clarifies that, in shell scripts, the `# AI Generated` marker
+  goes immediately after the `#!` shebang line (a contributor convention with
+  no user-facing effect).
+- `get_version()` and the entire library API are **unchanged**; consumers and
+  test sources are not affected.
+
+### Notes
+
+- The library version moves `0.6.0 → 0.6.1` (patch: tooling/output change, no
+  API change); `get_version()` and the generated `mVersion` module derive
+  `0.6.1` from `VERSION` automatically (no source changes needed).
+
 ## [0.6.0] - 2026-12-07
 
 The **Backpropagation and Loss Functions** feature: the training machinery

@@ -18,7 +18,9 @@ the file, using the comment syntax of its type:
 - Markdown (`*.md`): `> **AI Generated**` as the first line of the file
   (immediately after any YAML frontmatter).
 - Makefiles, shell scripts and config files (including dotfiles such as
-  `.gitignore`): `# AI Generated` as the first line.
+  `.gitignore`): `# AI Generated` as the first line (or, when a script starts
+  with a `#!` shebang line, as the first line right after the shebang, which
+  must remain line 1 for the file to stay directly executable).
 
 Exception: in markdown-based FORD configuration files (e.g. the `ford.md.in`
 template), the `> **AI Generated**` marker is the first body line *after*

@@ -382,16 +382,17 @@ and is auto-discovered by fpm and run from the repository root by `make test`
 | `test/testOptimizersStep.f90` | One `GradientDescent%update` step matches `W - lr*dW` / `b - lr*db` exactly (independently computed), and the `intent(in)` gradients are left unmodified. |
 | `test/testOptimizersZeroLr.f90` | `learning_rate = 0` leaves weights and biases unchanged (no-op step). |
 | `test/testOptimizersConvergence.f90` | Repeated gradient-descent steps minimise a quadratic and converge to its analytic minimum. |
-| `test/testOptimizersDispatch.f90` | Virtual dispatch through a `class(Optimizer)` polymorphic variable reaches the `GradientDescent` implementation. |
+| `test/testOptimizersPolymorphic.f90` | A polymorphic `class(Optimizer)` variable calls the `GradientDescent` implementation. |
 | `test/testActivationsRelu.f90` | ReLU `fn`/`deriv`, including the `deriv(0) = 0` kink convention. |
 | `test/testActivationsSigmoid.f90` | Sigmoid `fn`/`deriv`: value at 0, symmetry, monotonicity, known values, and the derivative range `(0, 0.25]`. |
 | `test/testActivationsSigmoidStability.f90` | `±1000` inputs stay finite and in-bounds via `ieee_arithmetic`, proving the overflow-safe branch. |
-| `test/testActivationsDispatch.f90` | Polymorphic dispatch through a `class(Activation)` polymorphic variable proves the deferred bindings resolve correctly. |
+| `test/testActivationsPolymorphic.f90` | A polymorphic `class(Activation)` variable calls the correct deferred bindings. |
+| `test/testActivationsHeavisidePolymorphic.f90` | A polymorphic `class(Activation)` variable calls the `Heaviside` bindings, including the `H(0) = 1` convention. |
 | `test/testDenseLayerForward.f90` | `DenseLayer%forward` numeric correctness on a hand-built 3x2 layer (`x = [1,1]` → `[13,27,41]`), checked against hardcoded constants and an independently recomputed row-wise `W(i,:) * x + b(i)`; asserts the result length equals `n_out`. |
 | `test/testDenseLayerShape.f90` | `dense_init` shape invariants on two shapes (3/2 and 4/3); an un-initialized layer reports `output_size() == 0`, `parameter_count() == 0` and unallocated arrays. |
 | `test/testDenseLayerInit.f90` | `dense_init` records `n_in`/`n_out`, zero-fills weights and bias, yields `output_size() == n_out`; repeated init on an already-allocated layer works and fully overwrites the bookkeeping. |
 | `test/testDenseLayerParamCount.f90` | `parameter_count == n_out * n_in + n_out` for two shapes and equals `size(weights) + size(bias)`; zero before init. |
-| `test/testDenseLayerDispatch.f90` | Polymorphic dispatch through a `class(AbstractLayer), allocatable` variable allocated from a `DenseLayer` source: `output_size`, `parameter_count` and `forward` all resolve to the concrete dense implementations. |
+| `test/testDenseLayerPolymorphic.f90` | A `class(AbstractLayer), allocatable` variable allocated from a `DenseLayer` source calls the concrete `output_size`, `parameter_count` and `forward` implementations. |
 | `test/testNetworkForward.f90` | `Network` construction and the chained forward on a hand-built 2→3→1 `DenseLayer` stack against a hand-computed constant, plus a single-layer 2→3 network proving the result length equals the LAST layer's `output_size`. |
 | `test/testNetworkOwnership.f90` | `network_init` deep-copies: mutating the caller's own layer objects after `network_init` leaves the network's forward result and `parameter_count` unchanged (no aliasing), with a sanity check that the caller's array really changed. |
 | `test/testNetworkReinit.f90` | Repeated `network_init` on one variable is safe across 2→3→1 layers, a shrink (→1 layer) and a grow (→2 layers), asserting `parameter_count` and forward-result length after each call. |

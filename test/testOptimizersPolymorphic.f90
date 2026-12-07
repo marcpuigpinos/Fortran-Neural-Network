@@ -1,14 +1,14 @@
 ! AI Generated
-program testOptimizersDispatch
-    !! Verify polymorphic dispatch of the deferred `Optimizer%update` binding.
+program testOptimizersPolymorphic
+    !! Verify polymorphic calls to the deferred `Optimizer%update` binding.
     !!
     !! Declares a `class(Optimizer), allocatable` entity allocated to a
     !! concrete `GradientDescent`, calls the type-bound `%update` through the
     !! abstract base, and asserts the concrete gradient-descent arithmetic
     !! (`W - lr*dW`, `b - lr*db`) actually runs. This confirms the deferred
     !! binding and `procedure :: update =>` override are wired up correctly.
-    !! Prints `PASS testOptimizersDispatch` on success; prints a
-    !! `FAIL testOptimizersDispatch ...` message and aborts with
+    !! Prints `PASS testOptimizersPolymorphic` on success; prints a
+    !! `FAIL testOptimizersPolymorphic ...` message and aborts with
     !! `error stop 1` on any mismatch.
 
     use, intrinsic :: iso_fortran_env, only: real64
@@ -17,7 +17,7 @@ program testOptimizersDispatch
     implicit none
 
     ! Test name reused in every PASS/FAIL message so failures identify the suite entry.
-    character(len=*), parameter :: test_name = 'testOptimizersDispatch'
+    character(len=*), parameter :: test_name = 'testOptimizersPolymorphic'
     real(real64), parameter :: tol = 1.0e-14_real64  ! Absolute tolerance for element comparisons
 
     class(Optimizer), allocatable :: opt  ! Abstract-handle allocated to a GradientDescent
@@ -41,7 +41,7 @@ program testOptimizersDispatch
     expect_w = weights - lr*d_weights
     expect_b = bias - lr*d_bias
 
-    ! Dispatch through the abstract base; must select GradientDescent%update.
+    ! Call through the abstract base; must select GradientDescent%update.
     call opt%update(weights, bias, d_weights, d_bias, lr)
 
     if (any(abs(weights - expect_w) > tol)) then
@@ -58,4 +58,4 @@ program testOptimizersDispatch
 
     print '(A, 1X, A)', 'PASS', test_name
 
-end program testOptimizersDispatch
+end program testOptimizersPolymorphic

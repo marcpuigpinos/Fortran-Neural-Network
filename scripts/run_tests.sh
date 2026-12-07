@@ -76,7 +76,11 @@ fi
 
 mapfile -t tests < <(
     awk '/Matched names:/ { found = 1; next }
-         found { for (i = 1; i <= NF; i++) print $i }' "$list_file" | sort -u
+         found {
+             for (i = 1; i <= NF; i++) {
+                 if ($i ~ /^[[:alpha:]][[:alnum:]_]*$/) print $i
+             }
+         }' "$list_file" | sort -u
 )
 
 if [ "${#tests[@]}" -eq 0 ]; then

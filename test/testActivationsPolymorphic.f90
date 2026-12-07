@@ -1,6 +1,6 @@
 ! AI Generated
-program testActivationsDispatch
-    !! Verify polymorphic dispatch of the deferred `Activation%fn`/`%deriv`.
+program testActivationsPolymorphic
+    !! Verify polymorphic calls to the deferred `Activation%fn`/`%deriv`.
     !!
     !! Declares two `class(Activation), allocatable` handles, one allocated
     !! to `ReLU` and one to `Sigmoid`, calls the deferred `%fn` and
@@ -9,9 +9,9 @@ program testActivationsDispatch
     !! a = max(0, z) and the documented 0/1 derivative, while the Sigmoid
     !! handle yields sigma(0) = 0.5 and the sigmoid derivative 0.25 at 0.
     !! This confirms the abstract interface / `procedure :: fn =>` override
-    !! wiring (vtable dispatch) selects the correct implementation of each
-    !! deferred binding. Prints `PASS testActivationsDispatch` on success;
-    !! prints a `FAIL testActivationsDispatch ...` message and aborts with
+    !! wiring selects the correct implementation of each
+    !! deferred binding. Prints `PASS testActivationsPolymorphic` on success;
+    !! prints a `FAIL testActivationsPolymorphic ...` message and aborts with
     !! `error stop 1` on any mismatch.
 
     use, intrinsic :: iso_fortran_env, only: real64
@@ -20,7 +20,7 @@ program testActivationsDispatch
     implicit none
 
     ! Test name reused in every PASS/FAIL message so failures identify the suite entry.
-    character(len=*), parameter :: test_name = 'testActivationsDispatch'
+    character(len=*), parameter :: test_name = 'testActivationsPolymorphic'
     real(real64), parameter :: tol = 1.0e-12_real64  ! Absolute tolerance for element comparisons
 
     ! Shared mixed-sign input so both handles see negative, zero and positive z.
@@ -42,22 +42,22 @@ program testActivationsDispatch
     allocate (ReLU :: relu_handle)
     allocate (Sigmoid :: sig_handle)
 
-    ! Dispatch through the abstract bases; must select the ReLU bindings.
+    ! Calls through the abstract bases must select the ReLU bindings.
     relu_a = relu_handle%fn(z)
     relu_d = relu_handle%deriv(z)
 
     if (any(abs(relu_a - relu_fn_expect) > tol)) then
         print '(A, 1X, A, 1X, A)', 'FAIL', test_name, &
-            'class(Activation) holding ReLU did not dispatch fn to max(0, z)'
+            'class(Activation) holding ReLU did not call fn as max(0, z)'
         error stop 1
     end if
     if (any(abs(relu_d - relu_d_expect) > tol)) then
         print '(A, 1X, A, 1X, A)', 'FAIL', test_name, &
-            'class(Activation) holding ReLU did not dispatch deriv to the 0/1 step'
+            'class(Activation) holding ReLU did not call deriv as the 0/1 step'
         error stop 1
     end if
 
-    ! Dispatch through the abstract base; must select the Sigmoid bindings.
+    ! Calls through the abstract base must select the Sigmoid bindings.
     sig_a = sig_handle%fn(z)
     sig_d = sig_handle%deriv(z)
 
@@ -66,7 +66,7 @@ program testActivationsDispatch
     s_expect = 1.0_real64 / (1.0_real64 + exp(-z))
     if (any(abs(sig_a - s_expect) > tol)) then
         print '(A, 1X, A, 1X, A)', 'FAIL', test_name, &
-            'class(Activation) holding Sigmoid did not dispatch fn to the sigmoid'
+            'class(Activation) holding Sigmoid did not call fn as the sigmoid'
         error stop 1
     end if
 
@@ -81,7 +81,7 @@ program testActivationsDispatch
     sd_expect = s_expect * (1.0_real64 - s_expect)
     if (any(abs(sig_d - sd_expect) > tol)) then
         print '(A, 1X, A, 1X, A)', 'FAIL', test_name, &
-            'class(Activation) holding Sigmoid did not dispatch deriv to s(1 - s)'
+            'class(Activation) holding Sigmoid did not call deriv as s(1 - s)'
         error stop 1
     end if
 
@@ -94,4 +94,4 @@ program testActivationsDispatch
 
     print '(A, 1X, A)', 'PASS', test_name
 
-end program testActivationsDispatch
+end program testActivationsPolymorphic

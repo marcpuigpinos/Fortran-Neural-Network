@@ -1,6 +1,6 @@
 ! AI Generated
-program testActivationsHeavisideDispatch
-    !! Verify polymorphic dispatch of `Heaviside` through `Activation`.
+program testActivationsHeavisidePolymorphic
+    !! Verify polymorphic calls to `Heaviside` through `Activation`.
     !!
     !! Declares a `class(Activation), allocatable` handle allocated to
     !! `Heaviside`, calls the deferred `%fn` and `%deriv` bindings through
@@ -9,10 +9,10 @@ program testActivationsHeavisideDispatch
     !! pattern `{0, 1, 1}` (pinning the documented H(0) = 1 convention
     !! reached via the vtable) and `deriv` yields the all-zero pattern
     !! `{0, 0, 0}`. This confirms the abstract interface / `procedure ::`
-    !! override wiring (vtable dispatch) selects the Heaviside
+    !! override wiring selects the Heaviside
     !! implementations of both deferred bindings. Prints
-    !! `PASS testActivationsHeavisideDispatch` on success; prints a
-    !! `FAIL testActivationsHeavisideDispatch ...` message and aborts with
+    !! `PASS testActivationsHeavisidePolymorphic` on success; prints a
+    !! `FAIL testActivationsHeavisidePolymorphic ...` message and aborts with
     !! `error stop 1` on any mismatch.
 
     use, intrinsic :: iso_fortran_env, only: real64
@@ -21,10 +21,10 @@ program testActivationsHeavisideDispatch
     implicit none
 
     ! Test name reused in every PASS/FAIL message so failures identify the suite entry.
-    character(len=*), parameter :: test_name = 'testActivationsHeavisideDispatch'
+    character(len=*), parameter :: test_name = 'testActivationsHeavisidePolymorphic'
     real(real64), parameter :: tol = 1.0e-12_real64  ! Absolute tolerance for element comparisons
 
-    ! Negative/zero/positive input so dispatch exercises the kink convention.
+    ! Negative/zero/positive input exercises the kink convention.
     real(real64), parameter :: z(3) = [-2.0_real64, 0.0_real64, 3.0_real64]
     real(real64), parameter :: fn_expect(3) = [0.0_real64, 1.0_real64, 1.0_real64]
     real(real64), parameter :: d_expect(3) = [0.0_real64, 0.0_real64, 0.0_real64]
@@ -35,7 +35,7 @@ program testActivationsHeavisideDispatch
 
     allocate (Heaviside :: handle)
 
-    ! Dispatch through the abstract base; must select the Heaviside bindings.
+    ! Calls through the abstract base must select the Heaviside bindings.
     a = handle%fn(z)
     d = handle%deriv(z)
 
@@ -43,7 +43,7 @@ program testActivationsHeavisideDispatch
     ! H(0) = 1, which pins the kink convention through the vtable.
     if (any(abs(a - fn_expect) > tol)) then
         print '(A, 1X, A, 1X, A)', 'FAIL', test_name, &
-            'class(Activation) holding Heaviside did not dispatch fn to the (z >= 0) step'
+            'class(Activation) holding Heaviside did not call fn as the (z >= 0) step'
         error stop 1
     end if
 
@@ -57,10 +57,10 @@ program testActivationsHeavisideDispatch
     ! deriv reached through the abstract handle must be identically 0.
     if (any(abs(d - d_expect) > tol)) then
         print '(A, 1X, A, 1X, A)', 'FAIL', test_name, &
-            'class(Activation) holding Heaviside did not dispatch deriv to the zero map'
+            'class(Activation) holding Heaviside did not call deriv as the zero map'
         error stop 1
     end if
 
     print '(A, 1X, A)', 'PASS', test_name
 
-end program testActivationsHeavisideDispatch
+end program testActivationsHeavisidePolymorphic

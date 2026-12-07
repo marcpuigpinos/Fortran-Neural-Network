@@ -7,6 +7,175 @@ Changelog](https://keepachangelog.com/) format, following [semantic
 versioning](https://semver.org/). The current release is also recorded in the
 `VERSION` file at the repository root. Entries are listed newest first.
 
+## [0.6.0] - 2026-12-07
+
+The **Backpropagation and Loss Functions** feature: the training machinery
+that produces per-layer parameter gradients for one example and one loss,
+without yet driving an optimization loop. It lands in three pieces — a loss
+hierarchy (`mLosses`), a backward capability in the layer hierarchy (deferred
+`backward` binding on `AbstractLayer`, implemented by `DenseLayer`, which
+gains an optional owned activation), and a network-level driver
+`network_backward` in `mNetwork` that seeds the output gradient from the loss
+and walks the stack in reverse. Conceptual derivations:
+`docs/NEURAL_NETWORK_THEORY.md` §3.1–3.4. Nothing is re-exported through
+`mFortranNeuralNetwork` in this feature (see Notes); the training loop,
+further losses/activations and the error model remain out of scope.
+
+### Added
+
+- **Loss hierarchy `mLosses`** (`src/losses.f90`), mirroring the
+  `Activation` `fn`/`deriv` pairing of `mActivations`: an abstract `Loss`
+  base plus the first concrete loss. Exports:
+
+  - `Loss` — abstract base with two deferred bindings:
+    `value(self, y_pred, y_true) result(loss_value)` (the scalar cost
+    `L(y_pred, y_true)`) and `gradient(self, y_pred, y_true) result(dL)`
+    (the seed `dL/dy_pred`, same shape as `y_pred`). The base carries no
+    state; its abstract interfaces are declared after the type using the
+    same forward-reference pattern as `mActivations`/`mOptimizers`.
+  - `MSELoss` — plain mean squared error, `L = mean((y_pred - y_true)^2)`
+    (no 1/2 factor, so the derivative keeps the 2):
+    `dL/dy_pred = 2*(y_pred - y_true)/n`. `n == 0` is defined rather than
+    0/0: `value` returns `0` (never a NaN) and `gradient` returns an empty
+    array. A shape mismatch between `y_pred` and `y_true` fails fast with a
+    constant-message `error stop`, consistent with the documented
+    `mNetwork` exception until the error-model feature lands.
+  - Deliberate deviation from the feature brief: the `value`/`gradient`
+    bindings are **not** `pure` (the brief asked for pure). Fortran 2018
+    forbids an `ERROR STOP` statement inside a `PURE` procedure, so the
+    fail-fast check forces the impurity; both the module and the
+    interfaces document this, and the `pure` prefix is expected to return
+    when the error-model feature replaces the aborts with status codes.
+
+- **Deferred `backward` binding on `AbstractLayer`**
+  (`src/mAbstractLayer.f90`), implemented by `DenseLayer` as
+  `dense_backward` (`src/mDenseLayer.f90`):
+
+  ```fortran
+  pure subroutine layer_backward(self, a_prev, delta_out, d_w, d_b, delta_in)
+  ```
+
+  Given the layer's input `a_prev` and the upstream gradient
+  `delta_out = dL/d(activated output)`, one step fills the parameter
+  gradients `d_w` (`n_out x n_in`) and `d_b` (`n_out`) and returns
+  `delta_in = dL/d(input)` for the previous layer. The `DenseLayer`
+  implementation recomputes the pre-activation `z = W*a_prev + b`, applies
+  the activation derivative element-wise (identity when no activation is
+  owned), forms `d_w` as the outer product `delta_z ⊗ a_prev` and
+  `delta_in = matmul(W', delta_z)`. It stays **pure** (reads its
+  `intent(in)` arguments and writes only the `intent(out)` gradients),
+  preserving the "forward/backward pure, optimizer mutates" separation of
+  `mOptimizers`; the caller owns the shapes, as `network_backward` does.
+  The binding is deferred like the rest, so every new layer kind must state
+  at compile time how it differentiates itself. Scope is a single example;
+  batch aggregation belongs to the training loop.
+
+- **Optional owned activation on `DenseLayer`** — a new public component
+  `class(Activation), allocatable :: activation` and a new **optional
+  fourth argument** of `dense_init`:
+  `dense_init(self, n_in, n_out, act)` with
+  `class(Activation), intent(in), optional :: act`. The activation is
+  copied in with `allocate(..., source=)` — the same owning deep-copy
+  semantics `network_init` gives the layers, with the DYNAMIC type (ReLU,
+  Sigmoid, …) surviving the copy — so the layer is independent of the
+  object it was built from. The argument is optional precisely so existing
+  `dense_init(layer, n_in, n_out)` callers stay source-compatible and keep
+  getting an affine layer: when `activation` is unallocated the layer is a
+  pure affine transform (identity activation). Re-initialising without
+  `act` clears a previously attached one; re-initialising with the
+  layer's own component is guarded against `source=` aliasing (the copy is
+  taken before any storage is released). `dense_forward` now applies the
+  owned activation after the affine step, so `forward` and `backward`
+  always agree on what the layer computes.
+
+- **`LayerGradient` gradient container** (public in `mNetwork`, exported
+  from the module but *not* through the umbrella): per-layer parameter
+  gradients for one example. Its components (`d_weights(:,:)`,
+  `d_bias(:)`) are **private** — the container cannot be reshaped from the
+  outside — and are read through two `pure` copying accessors,
+  `%weights` and `%bias`, which return copies so the storage stays private
+  while the training loop can still hand the arrays to an optimizer.
+
+- **Network backward driver `network_backward`** (`src/mNetwork.f90`):
+
+  ```fortran
+  subroutine network_backward(net, x, y_true, loss_fn, grads)
+  ```
+
+  It runs the forward pass to obtain the prediction (caching each layer's
+  input in a private `LayerCache`, so the reverse walk needs no quadratic
+  recomputation), seeds the output gradient with
+  `loss_fn%gradient(y_pred, y_true)` at the last layer, then walks the stack
+  in reverse calling each layer's `backward`, passing layer *i*'s
+  `delta_in` on as layer *i-1*'s `delta_out`. `grads` is an `allocatable`
+  array of `LayerGradient`, one entry per layer, ordered **input -> output**
+  (the same order `network_init` takes), each entry sized from the layer's
+  declared dimensions before the layer fills it. The network is **not
+  mutated** — gradients are computed, not applied (the optimizer applies
+  them in the training-loop feature). An *empty* network (zero layers) is
+  not an error: it has no parameters to differentiate, so it yields
+  `size(grads) == 0`, consistent with the empty-network `parameter_count` =
+  0 precedent; an *uninitialized* network (no storage), a wrong-length
+  input vector, a stack mismatch and a wrong-length `y_true` all fail fast
+  through the same `network_fail` diagnostic path as `forward`.
+
+- **Six test programs** for this feature (all passing; the suite is now 30
+  tests, all green):
+
+  | Test | Covers |
+  |---|---|
+  | `test/testLossesMse.f90` | `MSELoss%value`/`%gradient` on hand-computed inputs (`L = 4/3`, `dL = [0, 0, -4/3]`), a central finite-difference gradient check of `gradient` against `value`, and the `n == 0` edge case (value 0, empty gradient). |
+  | `test/testDenseLayerBackward.f90` | `DenseLayer%backward` gradient check on hand-computed constants and central finite differences of a scalar probe loss, for an affine layer (no activation) and for a layer with an owned `Sigmoid` (proving the chain rule runs through the owned activation). |
+  | `test/testDenseLayerInitActivation.f90` | The optional 4th argument of `dense_init`: 3-arg calls keep an unallocated (affine) activation; `source=` deep copy preserves the DYNAMIC type (checked against hand-computed sigmoid/ReLU values); re-init without `act` clears; re-init with the layer's own component is alias-safe. |
+  | `test/testNetworkBackward.f90` | `network_backward` on a hand-computed 2→1→1 network (closed-form gradients, pinning the input→output ordering of `grads` and the accessor shapes), plus a 2→2→1 network with an owned ReLU whose analytic gradients match central finite differences of the whole network's MSE — the check that catches a broken `delta_in` hand-off. |
+  | `test/testNetworkEmptyBackward.f90` | `network_backward` on an empty network returns `size(grads) == 0` instead of aborting, pinning the contrast with `forward` on the same network (fail-fast, asserted in a self-reinvoking child process). |
+  | `test/testBackpropFailFast.f90` | Four documented aborts with `error stop 1`, each asserted in a child process (self-reinvocation convention): `MSELoss%value` and `%gradient` with mismatched shapes, `network_backward` with a wrong-length `y_true`, and `network_backward` on an uninitialized network. |
+
+### Changed
+
+- **`mAbstractLayer` gained a fifth deferred binding `backward`**
+  (interface `layer_backward_interface`, `pure`), between `forward` and
+  `input_size`. A layer that knows how to transform an upstream gradient is
+  the piece the network driver chains, so the chain rule stays with the
+  layers that own the parameters. `DenseLayer` implements it as
+  `dense_backward`. The forward-only restriction of 0.4.0 is thereby
+  lifted; the "forward/backward pure, optimizer mutates" split is intact.
+- **`DenseLayer%forward` now applies the owned activation** after the
+  affine step (`y = activation(W*x + b)`); with no activation attached the
+  behaviour is byte-for-byte the previous pure affine `y = W*x + b`, so all
+  pre-0.6.0 callers and tests stay valid.
+- **`mNetwork` now depends on `mLosses`** (for the `Loss` seed gradient)
+  and exports two additional public symbols, `LayerGradient` and
+  `network_backward`. The module talks to its layers through the five
+  `AbstractLayer` bindings — never a concrete layer kind — as before.
+- The `mLosses`, `mAbstractLayer`, `mDenseLayer` and `mNetwork` module
+  `@version` FORD tags were synced to `0.6.0` to track the `VERSION` file.
+
+### Notes
+
+- **Deliberate deviations, all documented in the sources:**
+  - the `mLosses` bindings are **not pure** (the feature brief asked for
+    pure): `ERROR STOP` inside a `PURE` procedure is forbidden, so the
+    fail-fast shape check forces the impurity; this is the same documented
+    exception to the "no abort inside the library" rule that `mNetwork`
+    already applies, and it migrates to status codes with the
+    error-model feature.
+  - several dummies/results were **renamed to dodge a gfortran name-
+    collision defect**: a dummy or result identical (ignoring case) to an
+    imported derived-type name breaks gfortran's type resolution — hence
+    `act` (not `activation`) in `dense_init`, `loss_fn` (not `loss`) in
+    `network_backward` and `loss_value` (not `loss`) as the result of
+    `Loss%value`. Positions, types and intents are unchanged, so positional
+    callers are unaffected.
+  - **no umbrella re-exports yet**: `mLosses` and `LayerGradient`/
+    `network_backward` are reached directly for now; they become
+    user-facing through `mFortranNeuralNetwork` together with `train` and
+    the typed `LOSS_*` kind constants in a later feature (same deferral
+    pattern as `OPT_*`/`ACT_*`).
+- The library version moves `0.5.0 → 0.6.0` (new functionality,
+  backward-compatible: `get_version()` and every existing binding keep
+  their signatures; `dense_init` only gained an optional argument).
+
 ## [0.5.0] - 2026-12-04
 
 The **Network Container**: the first public `Network` type, an ordered stack of

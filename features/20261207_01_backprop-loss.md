@@ -142,3 +142,4 @@ momentum/Adam optimizers, random weight initialization (Xavier/He),
 batched (multi-sample) backward in a single call.
 
 ## Progress
+- 2026-12-07: v0.6.0 committed on feature/backprop-loss (0181891) — Delivered the backpropagation and loss pillar: module `mLosses` (abstract `Loss` with deferred pure `value`/`gradient` bindings plus concrete `MSELoss`), a deferred `backward` binding on `AbstractLayer` implemented by `DenseLayer` (which gains an optional owned activation via `dense_init`), the `LayerGradient` container and the `network_backward` driver in `mNetwork` that seeds the output gradient from the loss and walks the stack in reverse, producing per-layer `dW`/`db` gradients without mutating the network.

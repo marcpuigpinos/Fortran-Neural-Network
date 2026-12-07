@@ -46,12 +46,18 @@ release: $(VERSION_MODULE)
 debug: $(VERSION_MODULE)
 	fpm build --profile debug --flag "$(FFLAGS)"
 
-# fpm test builds against the default/debug profile and runs every discovered
-# test<Name>.f90 program, failing on the first failing test. fpm runs the test
-# executables with CWD = the fpm.toml directory (repo root), so tests that read
-# the VERSION file relative to CWD (e.g. testVersion) keep working.
+# The suite is driven by scripts/run_tests.sh: fpm builds and lists the
+# discovered tests (auto-discovery of test/test<Name>.f90 stays intact, so a
+# new test needs no Makefile or script edits), then the script runs every
+# test executable from the repo root (tests like testVersion read ./VERSION)
+# with stdout+stderr captured. The console shows one PASS/FAIL line per test
+# plus a final summary; the deliberately fail-fast tests (they re-invoke
+# themselves as a child that must `error stop`) no longer spray expected error
+# text and backtraces around the PASS lines, and captured output is replayed
+# only for tests that truly fail. Every test runs even after a failure and
+# the target exits non-zero if any test failed.
 test: $(VERSION_MODULE)
-	fpm test --flag "$(FFLAGS)"
+	bash scripts/run_tests.sh --flag "$(FFLAGS)"
 
 # FORD HTML API documentation, rendered from the `!!` doc comments into
 # build/docs (inside $(BUILD), so `clean` removes it along with everything).

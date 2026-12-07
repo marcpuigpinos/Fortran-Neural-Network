@@ -74,7 +74,7 @@ delegates compilation to **fpm** (see `fpm.toml`):
 |---|---|---|
 | `make release` | Optimized build (`fpm build --profile release`) | `build/` (fpm profile directory) |
 | `make debug`   | Checked build (`fpm build --profile debug`, checks + extra warnings) | `build/` (fpm profile directory) |
-| `make test`    | Build and run the test suite via `fpm test` | — |
+| `make test`    | Build and run the test suite via `scripts/run_tests.sh` (one `PASS`/`FAIL` line per test) | — |
 | `make docs`    | Generate the FORD HTML API documentation | `build/docs/` |
 | `make clean`   | Remove build artifacts (`fpm clean` plus the `build/` tree) | — |
 

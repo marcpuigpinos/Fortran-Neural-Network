@@ -35,6 +35,42 @@ endif
 # library. It is derived from VERSION and is git-ignored (never committed).
 VERSION_MODULE := src/mVersion.f90
 
+# --- Host detection: pick the test runner for the platform -------------------
+# GNU make predefines OS=Windows_NT on native Windows and leaves it unset
+# everywhere else, which is the most reliable branch available: no subprocess,
+# no dependence on `uname` existing.
+#
+# Each platform gets its own runner script, because one bash script cannot
+# serve both:
+#   * the bash behind the MSYS toolchain that ships with gmake is 3.1.23,
+#     which has neither `mapfile` nor process substitution (what
+#     scripts/run_tests.sh needs), and
+#   * fpm's Windows test executables carry a `.exe` suffix, which the bash
+#     script's executable lookup does not match.
+#   Linux/macOS/WSL -> scripts/run_tests.sh  (bash >= 4.4)
+#   Windows         -> scripts/run_tests.ps1 (PowerShell 5.1+; pwsh 7 preferred)
+ifeq ($(OS),Windows_NT)
+    # Prefer PowerShell 7 (`pwsh`) when it actually runs here, else fall back to
+    # Windows PowerShell. The probe has to *run* pwsh rather than just look it
+    # up: on Windows 10/11 `where pwsh` also finds the Microsoft Store app-exec
+    # alias (a zero-byte reparse point in WindowsApps), which cmd.exe and
+    # PowerShell can launch but MSYS sh cannot (it fails with "- Cannot open").
+    # -NoProfile keeps startup fast and deterministic; the execution-policy
+    # bypass lets the script run under the default (Undefined) policy.
+    POWERSHELL := $(if $(shell pwsh -NoProfile -Command "exit" >/dev/null 2>&1 && echo pwsh),pwsh,powershell)
+    TEST_RUNNER := $(POWERSHELL) -NoProfile -ExecutionPolicy Bypass -File scripts/run_tests.ps1
+
+    # Everything except the runner (version-module generation, the FORD config
+    # rewrite, clean) is written for a POSIX shell. On Windows that means make
+    # must have found one; when it has not, fail here with an explanation
+    # instead of letting cmd.exe choke on `test`, `sed` and `printf`.
+    ifeq (,$(findstring sh,$(SHELL)))
+        $(error The Makefile recipes need a POSIX shell. Run GNU make from MSYS/MSYS2 or Git Bash so that SHELL resolves to sh or bash (current SHELL=$(SHELL)))
+    endif
+else
+    TEST_RUNNER := bash scripts/run_tests.sh
+endif
+
 # --- Top-level targets (thin wrappers over fpm) ------------------------------
 # Each profile target first (re)generates the version module from VERSION, then
 # hands off to fpm. fpm owns compilation, module dependency ordering and the
@@ -46,18 +82,19 @@ release: $(VERSION_MODULE)
 debug: $(VERSION_MODULE)
 	fpm build --profile debug --flag "$(FFLAGS)"
 
-# The suite is driven by scripts/run_tests.sh: fpm builds and lists the
-# discovered tests (auto-discovery of test/test<Name>.f90 stays intact, so a
-# new test needs no Makefile or script edits), then the script runs every
-# test executable from the repo root (tests like testVersion read ./VERSION)
-# with stdout+stderr captured. The console shows one PASS/FAIL line per test
-# plus a final summary; the deliberately fail-fast tests (they re-invoke
-# themselves as a child that must `error stop`) no longer spray expected error
-# text and backtraces around the PASS lines, and captured output is replayed
-# only for tests that truly fail. Every test runs even after a failure and
-# the target exits non-zero if any test failed.
+# The suite is driven by the platform runner selected above (run_tests.sh on
+# POSIX hosts, run_tests.ps1 on Windows): fpm builds and lists the discovered
+# tests (auto-discovery of test/test<Name>.f90 stays intact, so a new test
+# needs no Makefile or script edits), then the script runs every test
+# executable from the repo root (tests like testVersion read ./VERSION) with
+# stdout+stderr captured. The console shows one PASS/FAIL line per test plus a
+# final summary; the deliberately fail-fast tests (they re-invoke themselves as
+# a child that must `error stop`) no longer spray expected error text and
+# backtraces around the PASS lines, and captured output is replayed only for
+# tests that truly fail. Every test runs even after a failure and the target
+# exits non-zero if any test failed.
 test: $(VERSION_MODULE)
-	bash scripts/run_tests.sh --flag "$(FFLAGS)"
+	$(TEST_RUNNER) --flag "$(FFLAGS)"
 
 # FORD HTML API documentation, rendered from the `!!` doc comments into
 # build/docs (inside $(BUILD), so `clean` removes it along with everything).

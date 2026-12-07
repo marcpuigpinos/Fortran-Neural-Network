@@ -1,0 +1,70 @@
+# AI Generated
+#
+# CI: build the library (debug + release profiles) and run the full test
+# suite against a matrix of gfortran versions. An advisory lint job runs
+# fortitude (non-blocking) so style findings are visible without gating
+# merges. Conventions follow AGENTS.md: fpm drives gfortran on F2008, the
+# Makefile is the build front-end, tests are auto-discovered.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    name: Build & test (gfortran ${{ matrix.gfortran }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gfortran: ['13', '14']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up gfortran ${{ matrix.gfortran }}
+        uses: fortran-lang/setup-fortran@v1
+        id: setup-fortran
+        with:
+          compiler: gcc
+          version: ${{ matrix.gfortran }}
+
+      - name: Set up fpm
+        uses: fortran-lang/setup-fpm@v12
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Show toolchain versions
+        run: |
+          gfortran --version | head -n1
+          fpm --version
+
+      - name: Build (debug, checked)
+        run: make debug
+
+      - name: Run test suite
+        run: make test
+
+      - name: Build (release, optimized)
+        run: make release
+
+  lint:
+    name: Lint (fortitude, advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install fortitude
+        run: pip install fortitude-linter
+
+      - name: Run fortitude
+        run: fortitude check src test
